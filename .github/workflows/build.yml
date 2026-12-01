@@ -1,0 +1,57 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build
+        run: |
+          export LC_KEY_PASS=$(openssl rand -hex 16)
+          export LC_KEYSTORE=$RUNNER_TEMP/release.jks
+          keytool -genkeypair -keystore "$LC_KEYSTORE" -storepass "$LC_KEY_PASS" -keypass "$LC_KEY_PASS" \
+            -alias linkconverter -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Link Converter"
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+          mkdir out
+          cp app/build/outputs/apk/release/*arm64-v8a*.apk  out/LinkConverter-arm64.apk
+          cp app/build/outputs/apk/release/*armeabi-v7a*.apk out/LinkConverter-arm32.apk
+          ls -la out
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Link Converter 1.0.${{ github.run_number }}
+          body: Install LinkConverter-arm64.apk (works on almost every phone). Use the arm32 one only if that fails.
+          files: out/*.apk
+
+      - name: Save results to the builds branch
+        if: always()
+        run: |
+          mkdir -p /tmp/pub
+          cp build.log out/*.apk /tmp/pub/ 2>/dev/null || true
+          echo "${{ job.status }} - build ${{ github.run_number }} - ${{ github.sha }}" > /tmp/pub/STATUS.txt
+          cd /tmp/pub
+          git init -q -b builds
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" builds
